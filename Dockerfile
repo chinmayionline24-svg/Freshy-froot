@@ -1,12 +1,19 @@
 FROM python:3.11-slim
 
+ENV PYTHONUNBUFFERED=1
+ENV OMP_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+
 WORKDIR /app
 
 COPY requirements.txt .
-# Install CPU-only PyTorch to save space and prevent crashes
-RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
-COPY . .
+RUN pip install --no-cache-dir \
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements.txt
 
-# Start the server (Render automatically sets the $PORT)
+COPY main.py .
+COPY classifier_bundle.pkl .
+
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]

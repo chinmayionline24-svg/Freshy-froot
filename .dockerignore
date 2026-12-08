@@ -1,0 +1,10 @@
+.git
+__pycache__
+*.pyc
+fruit_model.pkcls
+fruit_model_old.pkcls
+main_local_backup.py
+main_local_backend.py
+export_model.py
+inspect_model.py
+model_report.txt
