@@ -1,1 +1,1 @@
-fruit_model\ 2.pkcls filter=lfs diff=lfs merge=lfs -text
+"fruit_model 2.pkcls" filter=lfs diff=lfs merge=lfs -text
