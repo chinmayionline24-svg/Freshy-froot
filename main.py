@@ -148,7 +148,17 @@ def get_recommendation(fruit_type: str, status: str) -> str:
 
     return "Freshness could not be determined reliably. Please try another clear image."
 
+@app.get("/diagnostics")
+def diagnostics():
+    model_exists = MODEL_PATH.is_file()
+    bundle_path = Path(__file__).resolve().parent / "classifier_bundle.pkl"
 
+    return {
+        "model_exists": model_exists,
+        "model_size_bytes": MODEL_PATH.stat().st_size if model_exists else None,
+        "bundle_exists": bundle_path.is_file(),
+        "bundle_size_bytes": bundle_path.stat().st_size if bundle_path.is_file() else None
+    }
 @app.get("/health")
 def health():
     return {
