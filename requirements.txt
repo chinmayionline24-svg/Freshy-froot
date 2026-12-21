@@ -4,5 +4,7 @@ python-multipart
 Pillow
 numpy==1.26.4
 scikit-learn==1.5.2
+Orange3==3.41.0
+Orange3-ImageAnalytics
 torch==2.5.1+cpu
 torchvision==0.20.1+cpu
