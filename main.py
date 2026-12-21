@@ -1,34 +1,19 @@
+import gc
 import io
 import os
 import pickle
 import threading
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageFile, UnidentifiedImageError
+# Set limits before importing numerical / ML libraries.
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
+from PIL import Image, ImageFile, UnidentifiedImageError
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-
-from Orange.data import Table
-from Orange.base import Model
-from orangecontrib.imageanalytics.squeezenet_model import SqueezenetModel
-
-# Keep CPU thread usage low on small hosting instances.
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-os.environ.setdefault("MKL_NUM_THREADS", "1")
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-
-try:
-    import torch
-    torch.set_num_threads(1)
-    try:
-        torch.set_num_interop_threads(1)
-    except RuntimeError:
-        # PyTorch may already have initialized its inter-op pool.
-        pass
-except ImportError:
-    torch = None
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 20_000_000
@@ -50,18 +35,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Model components are loaded once, only when the first prediction is requested.
-# This reduces startup memory pressure and prevents duplicate initializations.
+# Heavy ML libraries and model objects are imported/loaded only on first prediction.
 orange_model = None
 domain = None
 class_labels = None
 image_model = None
+np = None
+torch = None
+
 _model_lock = threading.Lock()
 _prediction_lock = threading.Lock()
 
 
 def load_models():
-    global orange_model, domain, class_labels, image_model
+    global orange_model, domain, class_labels, image_model, np, torch
 
     if orange_model is not None and image_model is not None:
         return
@@ -71,9 +58,25 @@ def load_models():
             return
 
         try:
+            import numpy as numpy_module
+            from Orange.data import Table
+            from Orange.base import Model
+            from orangecontrib.imageanalytics.squeezenet_model import SqueezenetModel
+
+            try:
+                import torch as torch_module
+                torch_module.set_num_threads(1)
+                try:
+                    torch_module.set_num_interop_threads(1)
+                except RuntimeError:
+                    pass
+            except ImportError:
+                torch_module = None
+
             if not MODEL_PATH.is_file():
                 raise FileNotFoundError(f"Model file not found: {MODEL_PATH}")
 
+            # Keep the pickle file handle scoped to loading.
             with MODEL_PATH.open("rb") as model_file:
                 loaded_model = pickle.load(model_file)
 
@@ -88,13 +91,18 @@ def load_models():
                     f"{len(loaded_domain.attributes)}."
                 )
 
-            # Initialize the image embedder only after the classifier is loaded.
+            # Load the image embedder only after the classifier is loaded.
             loaded_image_model = SqueezenetModel()
 
+            np = numpy_module
+            torch = torch_module
             orange_model = loaded_model
             domain = loaded_domain
             class_labels = list(loaded_domain.class_vars[0].values)
             image_model = loaded_image_model
+
+            del loaded_model, loaded_domain, loaded_image_model
+            gc.collect()
 
         except Exception as exc:
             raise RuntimeError(
@@ -158,11 +166,15 @@ async def predict(file: UploadFile = File(...)):
             detail="Please upload a valid image."
         )
 
+    image_bytes = None
+    img = None
+
     try:
-        # Read at most the configured limit plus one byte.
         image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+
         if not image_bytes:
             raise HTTPException(status_code=400, detail="The uploaded image is empty.")
+
         if len(image_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=413,
@@ -170,19 +182,10 @@ async def predict(file: UploadFile = File(...)):
             )
 
         try:
-            with Image.open(io.BytesIO(image_bytes)) as source_image:
-                source_image.verify()
-
+            # Preserve the original model's preprocessing: stretch to 227 x 227.
             with Image.open(io.BytesIO(image_bytes)) as source_image:
                 img = source_image.convert("RGB")
-                img.thumbnail((227, 227), Image.Resampling.LANCZOS)
-                # Ensure the model always receives the expected input dimensions.
-                if img.size != (227, 227):
-                    canvas = Image.new("RGB", (227, 227), (0, 0, 0))
-                    left = (227 - img.width) // 2
-                    top = (227 - img.height) // 2
-                    canvas.paste(img, (left, top))
-                    img = canvas
+                img = img.resize((227, 227), Image.Resampling.LANCZOS)
 
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
             raise HTTPException(
@@ -190,11 +193,21 @@ async def predict(file: UploadFile = File(...)):
                 detail="The uploaded file is not a valid or supported image."
             )
 
-        # Serialize predictions so simultaneous uploads do not multiply peak RAM.
+        # Release upload bytes before loading the large classifier and embedder.
+        del image_bytes
+        image_bytes = None
+        gc.collect()
+
         with _prediction_lock:
             load_models()
 
+            from Orange.data import Table
+            from Orange.base import Model
+
             processed_image = image_model.preprocess(img)
+            del img
+            img = None
+            gc.collect()
 
             if torch is not None:
                 with torch.inference_mode():
@@ -203,6 +216,8 @@ async def predict(file: UploadFile = File(...)):
                 embeddings = image_model.predict(processed_image)
 
             features = np.asarray(embeddings, dtype=np.float64).reshape(1, -1)
+            del embeddings, processed_image
+            gc.collect()
 
             if features.shape[1] != len(domain.attributes):
                 raise ValueError(
@@ -225,9 +240,12 @@ async def predict(file: UploadFile = File(...)):
 
             class_index = int(np.asarray(values).reshape(-1)[0])
             prediction_label = str(class_labels[class_index])
+            confidence = float(
+                np.asarray(probabilities).reshape(1, -1)[0][class_index]
+            )
 
-            probability_array = np.asarray(probabilities).reshape(1, -1)
-            confidence = float(probability_array[0][class_index])
+            del features, unknown_class, unknown_metas, row, values, probabilities
+            gc.collect()
 
             if "\\" in prediction_label:
                 fruit_type, freshness_label = prediction_label.rsplit("\\", 1)
@@ -256,6 +274,11 @@ async def predict(file: UploadFile = File(...)):
             detail=f"{type(exc).__name__}: {str(exc)}"
         )
     finally:
+        if image_bytes is not None:
+            del image_bytes
+        if img is not None:
+            del img
+        gc.collect()
         await file.close()
 
 
