@@ -15,5 +15,6 @@ RUN pip install --no-cache-dir \
 
 COPY main.py .
 COPY classifier_bundle.pkl .
+COPY ["fruit_model 2.pkcls", "."]
 
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
