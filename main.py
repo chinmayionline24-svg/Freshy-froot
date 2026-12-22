@@ -58,10 +58,15 @@ def load_models():
             return
 
         try:
+            print("[DIAGNOSTIC] Starting model initialization", flush=True)
+            print("[DIAGNOSTIC] Importing Orange, ImageAnalytics and NumPy", flush=True)
+
             import numpy as numpy_module
             from Orange.data import Table
             from Orange.base import Model
             from orangecontrib.imageanalytics.squeezenet_model import SqueezenetModel
+
+            print("[DIAGNOSTIC] Orange and ImageAnalytics imported", flush=True)
 
             try:
                 import torch as torch_module
@@ -73,12 +78,21 @@ def load_models():
             except ImportError:
                 torch_module = None
 
+            print("[DIAGNOSTIC] PyTorch initialized", flush=True)
+
             if not MODEL_PATH.is_file():
                 raise FileNotFoundError(f"Model file not found: {MODEL_PATH}")
 
-            # Keep the pickle file handle scoped to loading.
+            print(
+                f"[DIAGNOSTIC] Model file verified: {MODEL_PATH.stat().st_size} bytes",
+                flush=True
+            )
+            print("[DIAGNOSTIC] Loading classifier pickle", flush=True)
+
             with MODEL_PATH.open("rb") as model_file:
                 loaded_model = pickle.load(model_file)
+
+            print("[DIAGNOSTIC] Classifier pickle loaded", flush=True)
 
             loaded_domain = loaded_model.domain
 
@@ -91,8 +105,12 @@ def load_models():
                     f"{len(loaded_domain.attributes)}."
                 )
 
-            # Load the image embedder only after the classifier is loaded.
+            print("[DIAGNOSTIC] Classifier structure verified", flush=True)
+            print("[DIAGNOSTIC] Initializing SqueezeNet", flush=True)
+
             loaded_image_model = SqueezenetModel()
+
+            print("[DIAGNOSTIC] SqueezeNet initialized", flush=True)
 
             np = numpy_module
             torch = torch_module
@@ -104,7 +122,13 @@ def load_models():
             del loaded_model, loaded_domain, loaded_image_model
             gc.collect()
 
+            print("[DIAGNOSTIC] Model initialization completed", flush=True)
+
         except Exception as exc:
+            print(
+                f"[DIAGNOSTIC] MODEL INITIALIZATION FAILED: {type(exc).__name__}: {exc}",
+                flush=True
+            )
             raise RuntimeError(
                 f"Model initialization failed: {type(exc).__name__}: {exc}"
             ) from exc
@@ -123,6 +147,7 @@ def get_recommendation(fruit_type: str, status: str) -> str:
             "strawberry": "Looks fresh and ready to enjoy. Keep refrigerated and wash just before eating.",
             "pineapple": "Looks fresh and ready to enjoy. Refrigerate after cutting."
         }
+
         return fresh_recommendations.get(
             fruit,
             "The fruit appears fresh. Check it before eating and store it appropriately."
@@ -138,6 +163,7 @@ def get_recommendation(fruit_type: str, status: str) -> str:
             "strawberry": "Refrigerate and use it soon. Strawberries do not continue ripening after picking.",
             "pineapple": "Refrigerate and use it soon. Pineapple does not continue ripening after picking."
         }
+
         return semi_fresh_recommendations.get(
             fruit,
             "Check it regularly and store it appropriately. Its remaining usable time depends on storage conditions."
@@ -147,6 +173,7 @@ def get_recommendation(fruit_type: str, status: str) -> str:
         return "Do not consume this fruit. Dispose of it."
 
     return "Freshness could not be determined reliably. Please try another clear image."
+
 
 @app.get("/diagnostics")
 def diagnostics():
@@ -159,6 +186,8 @@ def diagnostics():
         "bundle_exists": bundle_path.is_file(),
         "bundle_size_bytes": bundle_path.stat().st_size if bundle_path.is_file() else None
     }
+
+
 @app.get("/health")
 def health():
     return {
@@ -180,10 +209,15 @@ async def predict(file: UploadFile = File(...)):
     img = None
 
     try:
+        print("[DIAGNOSTIC] Prediction request received", flush=True)
+
         image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
 
         if not image_bytes:
-            raise HTTPException(status_code=400, detail="The uploaded image is empty.")
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded image is empty."
+            )
 
         if len(image_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(
@@ -203,18 +237,27 @@ async def predict(file: UploadFile = File(...)):
                 detail="The uploaded file is not a valid or supported image."
             )
 
+        print("[DIAGNOSTIC] Image decoding and resizing completed", flush=True)
+
         # Release upload bytes before loading the large classifier and embedder.
         del image_bytes
         image_bytes = None
         gc.collect()
 
         with _prediction_lock:
+            print("[DIAGNOSTIC] Acquired prediction lock", flush=True)
+
             load_models()
+
+            print("[DIAGNOSTIC] Starting image embedding", flush=True)
 
             from Orange.data import Table
             from Orange.base import Model
 
             processed_image = image_model.preprocess(img)
+
+            print("[DIAGNOSTIC] ImageAnalytics preprocessing completed", flush=True)
+
             del img
             img = None
             gc.collect()
@@ -225,7 +268,10 @@ async def predict(file: UploadFile = File(...)):
             else:
                 embeddings = image_model.predict(processed_image)
 
+            print("[DIAGNOSTIC] SqueezeNet embeddings generated", flush=True)
+
             features = np.asarray(embeddings, dtype=np.float64).reshape(1, -1)
+
             del embeddings, processed_image
             gc.collect()
 
@@ -246,10 +292,13 @@ async def predict(file: UploadFile = File(...)):
                 metas=unknown_metas
             )
 
+            print("[DIAGNOSTIC] Running Orange classifier", flush=True)
+
             values, probabilities = orange_model(row, ret=Model.ValueProbs)
 
             class_index = int(np.asarray(values).reshape(-1)[0])
             prediction_label = str(class_labels[class_index])
+
             confidence = float(
                 np.asarray(probabilities).reshape(1, -1)[0][class_index]
             )
@@ -267,8 +316,14 @@ async def predict(file: UploadFile = File(...)):
                 "Semifresh": "Semi-Fresh",
                 "Rotten": "Rotten"
             }
+
             status = freshness_mapping.get(freshness_label, "Unknown")
             recommendation = get_recommendation(fruit_type, status)
+
+            print(
+                f"[DIAGNOSTIC] Prediction completed: {status}, confidence={confidence:.6f}",
+                flush=True
+            )
 
             return {
                 "prediction": status,
@@ -278,16 +333,25 @@ async def predict(file: UploadFile = File(...)):
 
     except HTTPException:
         raise
+
     except Exception as exc:
+        print(
+            f"[DIAGNOSTIC] PREDICTION FAILED: {type(exc).__name__}: {exc}",
+            flush=True
+        )
+
         raise HTTPException(
             status_code=500,
             detail=f"{type(exc).__name__}: {str(exc)}"
         )
+
     finally:
         if image_bytes is not None:
             del image_bytes
+
         if img is not None:
             del img
+
         gc.collect()
         await file.close()
 
