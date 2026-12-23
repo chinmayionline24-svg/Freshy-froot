@@ -1,4 +1,3 @@
-
 import gc
 import io
 import os
@@ -135,6 +134,11 @@ def load_models():
 
 
 def get_recommendation(fruit_type, status):
+@app.on_event("startup")
+def startup_load_models():
+    print("[STARTUP] Loading Freshy Froot models...", flush=True)
+    load_models()
+    print("[STARTUP] All models loaded successfully.", flush=True)
     fruit = fruit_type.strip().lower()
 
     if status == "Fresh":
