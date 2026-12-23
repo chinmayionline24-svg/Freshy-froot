@@ -1,3 +1,4 @@
+
 import gc
 import io
 import os
@@ -133,12 +134,15 @@ def load_models():
             ) from exc
 
 
-def get_recommendation(fruit_type, status):
+# Load models when the FastAPI server starts.
 @app.on_event("startup")
 def startup_load_models():
     print("[STARTUP] Loading Freshy Froot models...", flush=True)
     load_models()
     print("[STARTUP] All models loaded successfully.", flush=True)
+
+
+def get_recommendation(fruit_type, status):
     fruit = fruit_type.strip().lower()
 
     if status == "Fresh":
