@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+model-test-env/
+.venv/
+venv/
+.env

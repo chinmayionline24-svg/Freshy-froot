@@ -19,7 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 20_000_000
 
-MODEL_PATH = Path(__file__).resolve().parent / "fruit_model 2.pkcls"
+# Use the compact version of the original Orange classifier.
+MODEL_PATH = Path(__file__).resolve().parent / "fruit_model_compact.pkcls"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 app = FastAPI(
@@ -31,7 +32,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
 
 orange_model = None
@@ -57,9 +58,7 @@ def load_models():
         try:
             print("[DIAGNOSTIC] Starting model initialization", flush=True)
 
-            # Import only what is needed for classifier loading.
             print("[DIAGNOSTIC] Importing Orange", flush=True)
-
             from Orange.data import Table
 
             print("[DIAGNOSTIC] Orange imported", flush=True)
@@ -70,11 +69,11 @@ def load_models():
                 )
 
             print(
-                f"[DIAGNOSTIC] Model verified: {MODEL_PATH.stat().st_size} bytes",
+                f"[DIAGNOSTIC] Model verified: "
+                f"{MODEL_PATH.stat().st_size} bytes",
                 flush=True
             )
 
-            # Load the existing trained classifier first.
             print("[DIAGNOSTIC] Loading classifier pickle", flush=True)
 
             with MODEL_PATH.open("rb") as model_file:
@@ -99,8 +98,10 @@ def load_models():
 
             print("[DIAGNOSTIC] Classifier structure verified", flush=True)
 
-            # Only now import the heavier image-processing libraries.
-            print("[DIAGNOSTIC] Importing NumPy and ImageAnalytics", flush=True)
+            print(
+                "[DIAGNOSTIC] Importing NumPy and ImageAnalytics",
+                flush=True
+            )
 
             import numpy as numpy_module
             from orangecontrib.imageanalytics.squeezenet_model import (
@@ -108,7 +109,6 @@ def load_models():
             )
 
             print("[DIAGNOSTIC] ImageAnalytics imported", flush=True)
-
             print("[DIAGNOSTIC] Initializing SqueezeNet", flush=True)
 
             loaded_image_model = SqueezenetModel()
@@ -121,7 +121,10 @@ def load_models():
             class_labels = loaded_labels
             image_model = loaded_image_model
 
-            print("[DIAGNOSTIC] Model initialization completed", flush=True)
+            print(
+                "[DIAGNOSTIC] Model initialization completed",
+                flush=True
+            )
 
         except Exception as exc:
             print(
@@ -129,6 +132,7 @@ def load_models():
                 f"{type(exc).__name__}: {exc}",
                 flush=True
             )
+
             raise RuntimeError(
                 f"Model initialization failed: {type(exc).__name__}: {exc}"
             ) from exc
@@ -180,7 +184,10 @@ def get_recommendation(fruit_type, status):
     if status == "Rotten":
         return "Do not consume this fruit. Dispose of it."
 
-    return "Freshness could not be determined reliably. Please try another clear image."
+    return (
+        "Freshness could not be determined reliably. "
+        "Please try another clear image."
+    )
 
 
 @app.get("/diagnostics")
@@ -257,7 +264,10 @@ async def predict(file: UploadFile = File(...)):
                 detail="The uploaded file is not a valid image."
             )
 
-        print("[DIAGNOSTIC] Image decoding and resizing completed", flush=True)
+        print(
+            "[DIAGNOSTIC] Image decoding and resizing completed",
+            flush=True
+        )
 
         del image_bytes
         image_bytes = None
@@ -275,15 +285,24 @@ async def predict(file: UploadFile = File(...)):
 
             processed_image = image_model.preprocess(img)
 
-            print("[DIAGNOSTIC] Image preprocessing completed", flush=True)
+            print(
+                "[DIAGNOSTIC] Image preprocessing completed",
+                flush=True
+            )
 
             del img
             img = None
             gc.collect()
 
-            embeddings = image_model.predict(processed_image)
+            # SqueezeNet expects a batch dimension.
+            embeddings = image_model.predict(
+                np.expand_dims(processed_image, axis=0)
+            )
 
-            print("[DIAGNOSTIC] SqueezeNet embeddings generated", flush=True)
+            print(
+                "[DIAGNOSTIC] SqueezeNet embeddings generated",
+                flush=True
+            )
 
             features = np.asarray(
                 embeddings,
@@ -317,7 +336,10 @@ async def predict(file: UploadFile = File(...)):
                 metas=unknown_metas
             )
 
-            print("[DIAGNOSTIC] Running Orange classifier", flush=True)
+            print(
+                "[DIAGNOSTIC] Running Orange classifier",
+                flush=True
+            )
 
             values, probabilities = orange_model(
                 row,
@@ -332,12 +354,26 @@ async def predict(file: UploadFile = File(...)):
                 class_labels[class_index]
             )
 
+            # Orange probabilities follow the full domain ordering.
+            probability_values = np.asarray(probabilities).reshape(-1)
+
+            if probability_values.size != len(class_labels):
+                raise ValueError(
+                    f"Probability count mismatch: expected "
+                    f"{len(class_labels)}, got {probability_values.size}"
+                )
+
+            if not 0 <= class_index < len(class_labels):
+                raise ValueError(
+                    f"Predicted class index is out of range: {class_index}"
+                )
+
             confidence = float(
-                np.asarray(probabilities).reshape(1, -1)[0][class_index]
+                probability_values[class_index]
             )
 
             del features, unknown_class, unknown_metas
-            del row, values, probabilities
+            del row, values, probabilities, probability_values
             gc.collect()
 
             if "\\" in prediction_label:
@@ -401,6 +437,7 @@ async def predict(file: UploadFile = File(...)):
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(
         app,
         host="0.0.0.0",
